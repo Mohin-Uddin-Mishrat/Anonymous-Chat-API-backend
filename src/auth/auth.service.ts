@@ -16,7 +16,7 @@ export class AuthService {
       (await this.authRepository.findByUsername(username)) ??
       (await this.authRepository.create({ id: createId('usr'), username }));
 
-    const sessionToken = this.sessions.create({
+    const sessionToken = await this.sessions.create({
       userId: user.id,
       username: user.username,
     });

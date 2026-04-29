@@ -6,6 +6,7 @@ NestJS back end for anonymous username login, room management, persisted message
 
 - NestJS + TypeScript
 - PostgreSQL + Drizzle ORM
+- Redis for sessions, active presence, pub/sub, and Socket.io scaling
 - Socket.io namespace: `/chat`
 - Swagger docs: `/docs`
 
@@ -30,6 +31,7 @@ The app creates the required tables at startup when `AUTO_MIGRATE=true`. Set it 
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port |
 | `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/chat` | PostgreSQL connection string |
+| `REDIS_URL` | `redis://localhost:6379` | Redis connection string |
 | `AUTO_MIGRATE` | `true` | Creates tables/indexes on boot through Drizzle |
 
 ## REST Contract
@@ -90,7 +92,7 @@ Client event:
 
 - `room:leave`
 
-Messages are only sent through `POST /rooms/:id/messages`. The REST service persists the message, publishes an in-process event, and the gateway broadcasts it.
+Messages are only sent through `POST /rooms/:id/messages`. The REST service persists the message, publishes a Redis event, and each gateway instance broadcasts it to connected clients in the room.
 
 ## Useful Commands
 
@@ -102,6 +104,6 @@ npm run test
 
 ## Notes
 
-- Session tokens are opaque 32-byte random tokens stored in memory for 24 hours.
-- Active users and socket state are stored in memory.
-- This version has no Redis dependency and is intended for single-instance runtime.
+- Session tokens are opaque 32-byte random tokens stored in Redis for 24 hours.
+- Active users and socket connection state are stored in Redis.
+- Socket.io uses the Redis adapter so room broadcasts work across multiple Node.js instances.

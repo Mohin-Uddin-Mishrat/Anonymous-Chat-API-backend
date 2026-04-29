@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { RedisService } from '../redis/redis.service';
 
 interface SocketState {
   roomId: string;
@@ -8,71 +9,101 @@ interface SocketState {
 
 @Injectable()
 export class PresenceService {
-  private readonly sockets = new Map<string, SocketState>();
-  private readonly roomUsers = new Map<string, Map<string, Set<string>>>();
+  constructor(private readonly redis: RedisService) {}
 
-  addSocket(socketId: string, state: SocketState): string[] {
-    this.sockets.set(socketId, state);
-    const room = this.getRoom(state.roomId);
-    const userSockets = room.get(state.username) ?? new Set<string>();
-    userSockets.add(socketId);
-    room.set(state.username, userSockets);
+  async addSocket(socketId: string, state: SocketState): Promise<string[]> {
+    const client = this.redis.getClient();
+    await client
+      .multi()
+      .set(this.socketKey(socketId), JSON.stringify(state))
+      .sAdd(this.roomUsersKey(state.roomId), state.username)
+      .sAdd(this.userSocketsKey(state.roomId, state.username), socketId)
+      .exec();
     return this.activeUsers(state.roomId);
   }
 
-  removeSocket(socketId: string): {
+  async removeSocket(socketId: string): Promise<{
     state: SocketState | null;
     activeUsers: string[];
     removedUser: boolean;
-  } {
-    const state = this.sockets.get(socketId);
+  }> {
+    const client = this.redis.getClient();
+    const rawState = await client.get(this.socketKey(socketId));
+    const state = this.parseSocketState(rawState);
     if (!state) {
       return { state: null, activeUsers: [], removedUser: false };
     }
 
-    this.sockets.delete(socketId);
-    const room = this.roomUsers.get(state.roomId);
-    const userSockets = room?.get(state.username);
-    userSockets?.delete(socketId);
-
-    const removedUser = (userSockets?.size ?? 0) === 0;
+    const socketsKey = this.userSocketsKey(state.roomId, state.username);
+    await client
+      .multi()
+      .del(this.socketKey(socketId))
+      .sRem(socketsKey, socketId)
+      .exec();
+    const socketCount = await client.sCard(socketsKey);
+    const removedUser = socketCount === 0;
     if (removedUser) {
-      room?.delete(state.username);
-    }
-    if (room?.size === 0) {
-      this.roomUsers.delete(state.roomId);
+      await client
+        .multi()
+        .del(socketsKey)
+        .sRem(this.roomUsersKey(state.roomId), state.username)
+        .exec();
     }
 
     return {
       state,
-      activeUsers: this.activeUsers(state.roomId),
+      activeUsers: await this.activeUsers(state.roomId),
       removedUser,
     };
   }
 
-  activeUsers(roomId: string): string[] {
-    return [...(this.roomUsers.get(roomId)?.keys() ?? [])].sort((a, b) =>
-      a.localeCompare(b),
-    );
+  async activeUsers(roomId: string): Promise<string[]> {
+    const users = await this.redis
+      .getClient()
+      .sMembers(this.roomUsersKey(roomId));
+    return users.sort((a, b) => a.localeCompare(b));
   }
 
-  activeCount(roomId: string): number {
-    return this.roomUsers.get(roomId)?.size ?? 0;
+  async activeCount(roomId: string): Promise<number> {
+    return this.redis.getClient().sCard(this.roomUsersKey(roomId));
   }
 
-  clearRoom(roomId: string): void {
-    const room = this.roomUsers.get(roomId);
-    for (const socketIds of room?.values() ?? []) {
+  async clearRoom(roomId: string): Promise<void> {
+    const client = this.redis.getClient();
+    const usersKey = this.roomUsersKey(roomId);
+    const usernames = await client.sMembers(usersKey);
+    const multi = client.multi();
+
+    for (const username of usernames) {
+      const socketsKey = this.userSocketsKey(roomId, username);
+      const socketIds = await client.sMembers(socketsKey);
       for (const socketId of socketIds) {
-        this.sockets.delete(socketId);
+        multi.del(this.socketKey(socketId));
       }
+      multi.del(socketsKey);
     }
-    this.roomUsers.delete(roomId);
+    multi.del(usersKey);
+    await multi.exec();
   }
 
-  private getRoom(roomId: string): Map<string, Set<string>> {
-    const room = this.roomUsers.get(roomId) ?? new Map<string, Set<string>>();
-    this.roomUsers.set(roomId, room);
-    return room;
+  private parseSocketState(value: string | null): SocketState | null {
+    if (!value) return null;
+    try {
+      return JSON.parse(value) as SocketState;
+    } catch {
+      return null;
+    }
+  }
+
+  private socketKey(socketId: string): string {
+    return `socket:${socketId}`;
+  }
+
+  private roomUsersKey(roomId: string): string {
+    return `room:${roomId}:users`;
+  }
+
+  private userSocketsKey(roomId: string, username: string): string {
+    return `room:${roomId}:user:${username}:sockets`;
   }
 }

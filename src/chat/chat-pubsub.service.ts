@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
-import { EventEmitter } from 'events';
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { RedisClientType } from 'redis';
+import { RedisService } from '../redis/redis.service';
 
 export type ChatEvent =
   | {
@@ -20,15 +21,48 @@ export type ChatEvent =
       payload: { roomId: string };
     };
 
-@Injectable()
-export class ChatPubSubService {
-  private readonly emitter = new EventEmitter();
+const CHAT_EVENTS_CHANNEL = 'chat:events';
 
-  publish(event: ChatEvent): void {
-    this.emitter.emit('chat:event', event);
+@Injectable()
+export class ChatPubSubService implements OnModuleInit, OnModuleDestroy {
+  private readonly listeners = new Set<(event: ChatEvent) => void>();
+  private subscriber: RedisClientType | null = null;
+
+  constructor(private readonly redis: RedisService) {}
+
+  async onModuleInit() {
+    this.subscriber = await this.redis.duplicate();
+    await this.subscriber.subscribe(CHAT_EVENTS_CHANNEL, (message) => {
+      const event = this.parseEvent(message);
+      if (!event) return;
+      for (const listener of this.listeners) {
+        listener(event);
+      }
+    });
+  }
+
+  async onModuleDestroy() {
+    if (this.subscriber?.isOpen) {
+      await this.subscriber.unsubscribe(CHAT_EVENTS_CHANNEL);
+      await this.subscriber.quit();
+    }
+  }
+
+  async publish(event: ChatEvent): Promise<void> {
+    await this.redis
+      .getClient()
+      .publish(CHAT_EVENTS_CHANNEL, JSON.stringify(event));
   }
 
   subscribe(listener: (event: ChatEvent) => void): void {
-    this.emitter.on('chat:event', listener);
+    this.listeners.add(listener);
+  }
+
+  private parseEvent(message: string): ChatEvent | null {
+    try {
+      return JSON.parse(message) as ChatEvent;
+    } catch {
+      return null;
+    }
   }
 }

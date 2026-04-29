@@ -1,35 +1,34 @@
 import { Injectable } from '@nestjs/common';
 import { randomBytes } from 'crypto';
+import { RedisService } from '../redis/redis.service';
 import { SessionPayload } from './auth.types';
 
 const SESSION_TTL_SECONDS = 60 * 60 * 24;
-const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
-
-interface SessionRecord {
-  payload: SessionPayload;
-  expiresAt: number;
-}
 
 @Injectable()
 export class SessionService {
-  private readonly sessions = new Map<string, SessionRecord>();
+  constructor(private readonly redis: RedisService) {}
 
-  create(payload: SessionPayload): string {
+  async create(payload: SessionPayload): Promise<string> {
     const token = randomBytes(32).toString('base64url');
-    this.sessions.set(token, {
-      payload,
-      expiresAt: Date.now() + SESSION_TTL_MS,
+    await this.redis.getClient().set(this.key(token), JSON.stringify(payload), {
+      EX: SESSION_TTL_SECONDS,
     });
     return token;
   }
 
-  get(token: string): SessionPayload | null {
-    const record = this.sessions.get(token);
-    if (!record) return null;
-    if (record.expiresAt <= Date.now()) {
-      this.sessions.delete(token);
+  async get(token: string): Promise<SessionPayload | null> {
+    const value = await this.redis.getClient().get(this.key(token));
+    if (!value) return null;
+    try {
+      return JSON.parse(value) as SessionPayload;
+    } catch {
+      await this.redis.getClient().del(this.key(token));
       return null;
     }
-    return record.payload;
+  }
+
+  private key(token: string): string {
+    return `session:${token}`;
   }
 }

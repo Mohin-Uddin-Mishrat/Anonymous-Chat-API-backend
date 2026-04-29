@@ -17,12 +17,15 @@ export class ChatService {
 
   async listRooms() {
     const rooms = await this.chatRepository.listRooms();
+    const activeCounts = await Promise.all(
+      rooms.map((room) => this.presence.activeCount(room.id)),
+    );
     return {
-      rooms: rooms.map((room) => ({
+      rooms: rooms.map((room, index) => ({
         id: room.id,
         name: room.name,
         createdBy: room.createdBy,
-        activeUsers: this.presence.activeCount(room.id),
+        activeUsers: activeCounts[index],
         createdAt: room.createdAt.toISOString(),
       })),
     };
@@ -58,7 +61,7 @@ export class ChatService {
       id: room.id,
       name: room.name,
       createdBy: room.createdBy,
-      activeUsers: this.presence.activeCount(room.id),
+      activeUsers: await this.presence.activeCount(room.id),
       createdAt: room.createdAt.toISOString(),
     };
   }
@@ -73,14 +76,14 @@ export class ChatService {
       );
     }
 
-    this.pubsub.publish({
+    await this.pubsub.publish({
       type: 'room:deleted',
       eventId: `room-deleted:${id}:${Date.now()}`,
       roomId: id,
       payload: { roomId: id },
     });
     await this.chatRepository.deleteRoom(id);
-    this.presence.clearRoom(id);
+    await this.presence.clearRoom(id);
     return { deleted: true };
   }
 
@@ -137,7 +140,7 @@ export class ChatService {
     });
 
     const payload = this.toMessageDto(message, user.username);
-    this.pubsub.publish({
+    await this.pubsub.publish({
       type: 'message:new',
       eventId: `message:${message.id}`,
       roomId,

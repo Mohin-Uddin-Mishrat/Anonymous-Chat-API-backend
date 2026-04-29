@@ -31,7 +31,7 @@ export class ChatGateway
 
   afterInit() {
     this.pubsub.subscribe((event) => {
-      this.server.to(event.roomId).emit(event.type, event.payload);
+      this.server.local.to(event.roomId).emit(event.type, event.payload);
     });
   }
 
@@ -44,7 +44,7 @@ export class ChatGateway
       return;
     }
 
-    const session = this.sessions.get(token);
+    const session = await this.sessions.get(token);
     if (!session) {
       this.reject(client, 401, 'Missing or expired session token');
       return;
@@ -66,7 +66,7 @@ export class ChatGateway
     }
 
     await client.join(roomId);
-    const activeUsers = this.presence.addSocket(client.id, {
+    const activeUsers = await this.presence.addSocket(client.id, {
       roomId,
       userId: user.id,
       username: user.username,
@@ -80,16 +80,16 @@ export class ChatGateway
   }
 
   handleDisconnect(client: Socket) {
-    this.leave(client, false);
+    void this.leave(client, false);
   }
 
   @SubscribeMessage('room:leave')
   handleLeave(@ConnectedSocket() client: Socket) {
-    this.leave(client, true);
+    void this.leave(client, true);
   }
 
-  private leave(client: Socket, disconnect: boolean) {
-    const result = this.presence.removeSocket(client.id);
+  private async leave(client: Socket, disconnect: boolean) {
+    const result = await this.presence.removeSocket(client.id);
     if (result.state?.roomId && result.removedUser) {
       client.to(result.state.roomId).emit('room:user_left', {
         username: result.state.username,

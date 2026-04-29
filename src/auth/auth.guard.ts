@@ -33,7 +33,7 @@ export class AuthGuard implements CanActivate {
       );
     }
 
-    const session = this.sessions.get(token);
+    const session = await this.sessions.get(token);
     if (!session) {
       throw new ApiError(
         'UNAUTHORIZED',
